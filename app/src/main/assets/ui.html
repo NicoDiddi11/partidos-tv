@@ -370,6 +370,8 @@
       if (!hora && /^\d{1,2}:\d{2}$/.test(l)) { hora = l; return; }
       if (/^(1 X 2|BET|-|VS)$/i.test(l)) return;
       if (/^HT\s+\d+\s*-\s*\d+$/i.test(l)) return;                 // resultado del entretiempo
+      // Partidos de otro día (NCAA de noche): el sitio agrega "24/11" entre la hora y los equipos.
+      if (/^\d{1,2}\/\d{1,2}(\/\d{2,4})?$/.test(l)) return;
       if (hora && !nombres.length && !min && /^(HT|FT|ET|PEN|AET|\d{1,3}\+?|\d{1,3}')$/i.test(l)) { min = l; return; }
       if (/^\d+([.,]\d+)?$/.test(l)) {                            // número: gol o cuota
         if (nombres.length === 1 && /^\d+$/.test(l) && goles.length < 2) goles.push(l);
