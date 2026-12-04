@@ -580,6 +580,7 @@
       local: partes.length === 2 ? partes[0] : resto, visita: partes.length === 2 ? partes[1] : "",
       goles: [], logo1: "", logo2: "", bandera: urlBandera(codigo), vipHref: "", soloVip: true,
       fuente: it.fuente || (esRow ? "VIPRow" : "VIPBox"),
+      href2: it.href2 || "", fuente2: it.fuente2 || "",   // el mismo evento en el otro sitio (respaldo)
       cmp1: partes.length === 2 ? partes[0] : resto, cmp2: partes.length === 2 ? partes[1] : ""
     };
   }
@@ -810,6 +811,8 @@
       if (par) {
         par.vipHref = v.href;
         par.vipFuente = v.fuente;
+        par.vipHrefB = v.href2;
+        par.vipFuenteB = v.fuente2;
         if (!par.bandera && v.bandera) par.bandera = v.bandera;   // MadPlay77 sin bandera: la del país de VIPBox
       } else {
         // El mismo evento (sin dos equipos) por otro canal: "CME Group Tour Championship SKY" y "… CNBC".
@@ -951,6 +954,15 @@
       alt.dataset.key = "alt:" + x.id;
       alt.onclick = function () { if (window.Android) Android.abrir(x.vipHref); };
       fila.appendChild(alt);
+    }
+    // El mismo evento en el otro sitio VIP (VIPRow y VIPBox a veces dan timeout): botón de respaldo.
+    // En los eventos que solo vienen de VIP, OK abre el primero y este botón, el otro.
+    var hrefB = x.vipHrefB || (x.soloVip ? x.href2 : "");
+    if (hrefB) {
+      var altB = el("button", "f alt", (x.vipFuenteB || x.fuente2 || "VIPBox") + " ›");
+      altB.dataset.key = "altB:" + x.id;
+      altB.onclick = function () { if (window.Android) Android.abrir(hrefB); };
+      fila.appendChild(altB);
     }
     if (x.vipHref2) {
       var alt2 = el("button", "f alt", "Otro canal ›");

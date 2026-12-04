@@ -751,6 +751,11 @@ public class MainActivity extends Activity {
                                 ya.put("seccion2", e.optString("seccion"));
                                 ya.put("pais2", e.optString("pais"));
                             }
+                            // Y su link: si el primer sitio no carga (timeout), el partido se abre desde el otro.
+                            if (!ya.has("href2") && !e.optString("fuente").equals(ya.optString("fuente"))) {
+                                ya.put("href2", e.optString("href"));
+                                ya.put("fuente2", e.optString("fuente"));
+                            }
                         } catch (Exception ignored) { }
                         continue;
                     }
