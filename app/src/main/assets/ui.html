@@ -292,17 +292,46 @@
     Object.keys(MEMORIA).forEach(function (k) {                // se olvida lo de hace más de 3 días
       if (ahora - (MEMORIA[k].t || 0) > 3 * 24 * 3600 * 1000) { delete MEMORIA[k]; cambio = true; }
     });
-    if (cambio) { guardarLS("memoriaEquipos", MEMORIA); CACHE_MEMORIA = {}; }
+    if (cambio) { guardarLS("memoriaEquipos", MEMORIA); CACHE_MEMORIA = {}; INDICE_MEMORIA = null; }
+  }
+
+  /**
+   * Índice de la memoria por palabra y por sus 5 primeras letras (las dos formas en que mismoEquipo() da
+   * dos nombres por iguales). Antes se recorrían los ~1000 equipos por cada búsqueda: 238 ms por lista en
+   * la tele. Se arma una vez y se descarta cuando la memoria cambia.
+   */
+  var INDICE_MEMORIA = null;
+  function indiceMemoria() {
+    if (INDICE_MEMORIA) return INDICE_MEMORIA;
+    var porPalabra = {}, porInicio = {}, orden = {};
+    Object.keys(MEMORIA).forEach(function (c, i) {
+      orden[c] = i;
+      palabras(MEMORIA[c].nombre).forEach(function (w) {
+        (porPalabra[w] = porPalabra[w] || []).push(c);
+        if (w.length >= 5) (porInicio[w.slice(0, 5)] = porInicio[w.slice(0, 5)] || []).push(c);
+      });
+    });
+    INDICE_MEMORIA = { porPalabra: porPalabra, porInicio: porInicio, orden: orden };
+    return INDICE_MEMORIA;
   }
 
   function buscarEquipo(nombre, deporte) {
     var k = claveEquipo(nombre), m = MEMORIA[k];
     if (m && m.deporte === deporte) return m;
-    for (var c in MEMORIA) {
+    // Mismo resultado que recorrer toda la memoria en orden: de los candidatos, el primero que coincide.
+    var ix = indiceMemoria(), candidatos = {};
+    palabras(nombre).forEach(function (w) {
+      (ix.porPalabra[w] || []).forEach(function (c) { candidatos[c] = true; });
+      if (w.length >= 5) (ix.porInicio[w.slice(0, 5)] || []).forEach(function (c) { candidatos[c] = true; });
+    });
+    var mejor = null, mejorOrden = Infinity;
+    for (var c in candidatos) {
       var e = MEMORIA[c];
-      if (e.deporte === deporte && mismoEquipo(e.nombre, nombre)) return e;
+      if (e && ix.orden[c] < mejorOrden && e.deporte === deporte && mismoEquipo(e.nombre, nombre)) {
+        mejor = e; mejorOrden = ix.orden[c];
+      }
     }
-    return null;
+    return mejor;
   }
 
   // Resultado de la búsqueda por evento (la lista se rearma con cada filtro: no repetir el trabajo).
@@ -341,7 +370,14 @@
 
   function dosDigitos(n) { return (n < 10 ? "0" : "") + n; }
   function horaLocal(ms) { var d = new Date(ms); return dosDigitos(d.getHours()) + ":" + dosDigitos(d.getMinutes()); }
-  function minutosDelDia(hhmm) { var m = /^(\d{1,2}):(\d{2})$/.exec(hhmm || ""); return m ? +m[1] * 60 + +m[2] : -1; }
+  // Al unir las listas se compara cada hora con todas las demás (miles de veces): se calcula una vez por texto.
+  var CACHE_MINUTOS = {};
+  function minutosDelDia(hhmm) {
+    var k = hhmm || "";
+    if (k in CACHE_MINUTOS) return CACHE_MINUTOS[k];
+    var m = /^(\d{1,2}):(\d{2})$/.exec(k);
+    return (CACHE_MINUTOS[k] = m ? +m[1] * 60 + +m[2] : -1);   // como mucho 1440 horas distintas
+  }
 
   function titulo(slug) {
     return (slug || "").split("-").filter(Boolean)
@@ -615,10 +651,17 @@
   // Palabras que no ayudan a reconocer un equipo ("FC", "Club", "Women"…).
   var RELLENO = /^(fc|cf|ac|sc|cd|ud|sd|ca|cs|fk|sk|ss|as|us|afc|bk|bc|if|club|de|del|la|el|los|las|the|united|city|real|women|woman|w|f|fem|femenino|ladies|u\d\d|ii|b|basketball|basket|baloncesto|team|saint|san|sport|sporting|st|vs|state|north|south|east|west|northern|southern|eastern|western|central|university|univ|college|tech)$/;
 
+  // Los mismos nombres se comparan miles de veces al unir las listas: se normalizan una sola vez.
+  var CACHE_PALABRAS = {}, enCachePalabras = 0;
   function palabras(nombre) {
-    return (nombre || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "")
+    var k = nombre || "";
+    var r = CACHE_PALABRAS[k];
+    if (r) return r;
+    if (++enCachePalabras > 5000) { CACHE_PALABRAS = {}; enCachePalabras = 1; }
+    r = CACHE_PALABRAS[k] = k.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "")
       .replace(/[^a-z0-9]+/g, " ").split(" ")
       .filter(function (w) { return w.length >= 3 && !RELLENO.test(w); });
+    return r;
   }
 
   /** ¿Es el mismo equipo? Alcanza con una palabra en común o con que empiecen igual (5 letras). */

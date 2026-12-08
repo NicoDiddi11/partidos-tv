@@ -158,7 +158,8 @@ public class MainActivity extends Activity {
             "}catch(e){return JSON.stringify({ok:false,error:String(e),items:[]});}})()";
 
     final Handler handler = new Handler(Looper.getMainLooper());
-    WebView ui, lector;
+    WebView ui;
+    Lector lector;
     FrameLayout raiz;
     SharedPreferences prefs;
     int sitio;              // índice en sitios (lo elige el usuario)
@@ -220,55 +221,66 @@ public class MainActivity extends Activity {
 
         raiz = new FrameLayout(this);
         raiz.setBackgroundColor(Color.parseColor("#151821"));
+        crearVistas();
+        setContentView(raiz);
+        ui.requestFocus();
+        cargarSitio();          // arranca ya con lo guardado…
+        leerConfigRemota();     // …y en paralelo busca si cambiaron las direcciones
+        // Diagnóstico solo por adb: muestra el sitio principal tal como lo ve el lector (sin imágenes ni video).
+        if (getIntent() != null && getIntent().getBooleanExtra("diagnosticoSitio", false)) {
+            handler.postDelayed(() -> verSitio(true), 500);
+        }
+    }
 
-        // --- Lector (los sitios reales): invisible y sin imágenes ---
-        lector = new WebView(this);
-        WebSettings ls = lector.getSettings();
-        ls.setJavaScriptEnabled(true);
-        ls.setDomStorageEnabled(true);
-        ls.setBlockNetworkImage(true);                // las URLs de escudos se leen igual del HTML
-        ls.setMediaPlaybackRequiresUserGesture(true);
-        ls.setSupportMultipleWindows(false);          // nada de ventanas emergentes
-        ls.setJavaScriptCanOpenWindowsAutomatically(false);
-        ls.setCacheMode(WebSettings.LOAD_DEFAULT);
-        if (Build.VERSION.SDK_INT >= 26) lector.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true);
-        lector.setFocusable(false);
-        lector.setVisibility(View.INVISIBLE);
-        lector.setWebViewClient(new WebViewClient() {
-            @Override
-            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                // Solo se permite navegar entre los sitios conocidos: corta redirecciones de propaganda.
-                Uri u = request.getUrl();
-                if (permitido(u)) return false;
-                // Excepción: el sitio se mudó y el servidor redirige (301/302) a su dominio nuevo.
-                // Se deja pasar a prueba; se recuerda solo si ahí aparecen partidos (ver recordarMudanza).
-                // Las redirecciones de propaganda son por JavaScript, no de servidor: esas siguen bloqueadas.
-                if (Build.VERSION.SDK_INT >= 24 && request.isRedirect() && request.isForMainFrame()
-                        && "https".equals(u.getScheme()) && !innecesario(u) && hostCandidato == null) {
-                    hostCandidato = u.getHost();
-                    Log.i("PartidosTV", "redirección de servidor a " + hostCandidato + ", se prueba");
-                    return false;
-                }
-                return true;
-            }
+    // ------------------------------------------------------------------ caída del motor de páginas
 
-            @SuppressWarnings("deprecation")
-            @Override
-            public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                return !permitido(Uri.parse(url));
-            }
+    /**
+     * Las dos WebViews comparten un proceso de renderizado. Si Android lo cierra (falta de memoria) o se
+     * cae, sin este aviso atendido Android cierra la app entera. Se rearman las dos y se vuelve a leer.
+     */
+    final java.util.ArrayDeque<Long> caidasMotor = new java.util.ArrayDeque<>();
+    boolean rearmando;
 
-            @Override
-            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                if (viendoSitio) return null;
-                if (innecesario(request.getUrl())) {
-                    return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
-                }
-                return null;
+    boolean motorCaido(WebView vista, android.webkit.RenderProcessGoneDetail detalle) {
+        boolean crash = Build.VERSION.SDK_INT >= 26 && detalle != null && detalle.didCrash();
+        Log.w("PartidosTV", "el motor de páginas se cerró (" + (crash ? "falla" : "falta de memoria") + ")");
+        if (rearmando) return true;              // la otra WebView avisa lo mismo: ya se está rearmando
+        long ahora = SystemClock.elapsedRealtime();
+        while (!caidasMotor.isEmpty() && ahora - caidasMotor.peekFirst() > 60_000) caidasMotor.pollFirst();
+        caidasMotor.addLast(ahora);
+        rearmando = true;
+        handler.post(() -> {
+            rearmando = false;
+            if (caidasMotor.size() > 3) {        // se cae una y otra vez: se cierra prolijo, sin bucle
+                Toast.makeText(this, "La app tuvo un problema y se cerró. Volvé a abrirla.", Toast.LENGTH_LONG).show();
+                finish();
+                return;
             }
+            handler.removeCallbacksAndMessages(null);
+            turno++;
+            leyendoEsporte = false;
+            uiLista = false;
+            raiz.removeAllViews();
+            try { ui.destroy(); } catch (Exception ignored) { }
+            crearVistas();                       // el lector local se rearma ahí; el del proceso aparte sigue
+            ui.requestFocus();
+            // Con la app a la vista se vuelve a leer cuando la pantalla esté lista; si no (estás mirando un
+            // partido, que es cuando más falta memoria), recién al volver (onResume): nada compite con el video.
+            recargarAlCargarUi = !pausada;
         });
-        raiz.addView(lector, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return true;
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    void crearVistas() {
+        // --- Lector (los sitios reales) ---
+        // En su propio proceso (Android 9+): el JavaScript del sitio no comparte motor con la interfaz y no la
+        // traba. El local (mismo proceso) queda para Android viejo y para el diagnóstico por adb.
+        if (lector == null) lector = usarProcesoAparte() ? new LectorRemoto() : new LectorLocal();
+        else if (lector instanceof LectorLocal) {      // comparte el motor con la interfaz: se cayó con ella
+            lector.destruir();
+            lector = new LectorLocal();
+        }
 
         // --- Interfaz propia ---
         ui = new WebView(this);
@@ -299,7 +311,7 @@ public class MainActivity extends Activity {
                 enviarCanales();        // los canales 24 h guardados se ven desde el primer momento
                 if (recargarAlCargarUi) {
                     recargarAlCargarUi = false;
-                    Log.i("PartidosTV", "la lectura del arranque se cortó con una pausa: se repite");
+                    Log.i("PartidosTV", "se repite la lectura que se cortó (pausa o pantalla rearmada)");
                     cargarSitio();
                 }
                 if (argentinaPendiente != null) {
@@ -309,19 +321,15 @@ public class MainActivity extends Activity {
                 }
                 estado(modoArgentina ? "Cargando Argentina…" : "Cargando " + sitios[sitio][0] + "…");
             }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                return motorCaido(view, detail);
+            }
         });
         raiz.addView(ui, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        setContentView(raiz);
         ui.loadUrl("file:///android_asset/ui.html");
-        ui.requestFocus();
-        cargarSitio();          // arranca ya con lo guardado…
-        leerConfigRemota();     // …y en paralelo busca si cambiaron las direcciones
-        // Diagnóstico solo por adb: muestra el sitio principal tal como lo ve el lector (sin imágenes ni video).
-        if (getIntent() != null && getIntent().getBooleanExtra("diagnosticoSitio", false)) {
-            handler.postDelayed(() -> verSitio(true), 500);
-        }
     }
 
     // ------------------------------------------------------------------ lista de direcciones (gist)
@@ -498,8 +506,7 @@ public class MainActivity extends Activity {
         estables = 0;
         inicioCarga = SystemClock.elapsedRealtime();
         handler.removeCallbacksAndMessages(null);
-        lector.onResume();
-        lector.loadUrl(f == FASE_PRINCIPAL ? sitios[sitio][1] : sitiosVip[sitioVip][1]);
+        lector.cargar(f == FASE_PRINCIPAL ? sitios[sitio][1] : sitiosVip[sitioVip][1]);
         final int t = turno;
         handler.postDelayed(() -> leer(t), ESPERA_PRIMERA_LECTURA_MS);
     }
@@ -508,15 +515,13 @@ public class MainActivity extends Activity {
     void liberarLector() {
         // Mientras lee EsporteVIP (grupo Argentina) el lector está ocupado: lo libera ese lector al terminar.
         if (viendoSitio || (leyendoEsporte && esporteTurno == turno)) return;
-        lector.stopLoading();
-        lector.loadUrl("about:blank");
-        lector.onPause();
+        lector.liberar();
     }
 
     void leer(final int t) {
         if (t != turno) return;
         lecturas++;
-        lector.evaluateJavascript(fase == FASE_PRINCIPAL ? JS_EXTRAER : JS_VIP, resultado -> procesar(t, resultado));
+        lector.evaluar(fase == FASE_PRINCIPAL ? JS_EXTRAER : JS_VIP, resultado -> procesar(t, resultado));
     }
 
     void procesar(int t, String resultado) {
@@ -1187,8 +1192,7 @@ public class MainActivity extends Activity {
         if (viendoSitio) return;
         leyendoEsporte = true;
         esporteTurno = t;
-        lector.onResume();
-        lector.loadUrl(s[1]);
+        lector.cargar(s[1]);
         handler.postDelayed(() -> leerEsporteVez(t, s, 1), 3000);
     }
 
@@ -1202,7 +1206,7 @@ public class MainActivity extends Activity {
         }
         // El próximo intento se agenda ya: si el sitio navega o se traba, la respuesta puede no llegar nunca.
         handler.postDelayed(() -> leerEsporteVez(t, s, vez + 1), 1000);
-        lector.evaluateJavascript(JS_ESPORTE, r -> {
+        lector.evaluar(JS_ESPORTE, r -> {
             if (t != turno || !leyendoEsporte || esporteTurno != t) return;
             JSONObject o = null;
             try { o = new JSONObject((String) new JSONTokener(r).nextValue()); } catch (Exception ignored) { }
@@ -1430,21 +1434,189 @@ public class MainActivity extends Activity {
     }
 
     void verSitio(boolean ver) {
+        // Solo con el lector local (el del proceso aparte no tiene pantalla): ver usarProcesoAparte().
+        if (!(lector instanceof LectorLocal)) return;
+        LectorWeb lw = ((LectorLocal) lector).lw;
         viendoSitio = ver;
+        lw.mostrarTodo = ver;
         ui.setVisibility(ver ? View.GONE : View.VISIBLE);
-        lector.setVisibility(ver ? View.VISIBLE : View.INVISIBLE);
-        lector.getSettings().setBlockNetworkImage(!ver);
-        lector.setFocusable(ver);
+        lw.web.setVisibility(ver ? View.VISIBLE : View.INVISIBLE);
+        lw.web.getSettings().setBlockNetworkImage(!ver);
+        lw.web.setFocusable(ver);
         if (ver) {
             handler.removeCallbacksAndMessages(null);
             turno++;
-            lector.onResume();
-            lector.loadUrl(sitios[sitio][1]);
-            lector.requestFocus();
+            lector.cargar(sitios[sitio][1]);
+            lw.web.requestFocus();
             Toast.makeText(this, "Mostrando el sitio. Atrás para volver.", Toast.LENGTH_LONG).show();
         } else {
             ui.requestFocus();
             cargarSitio();
+        }
+    }
+
+    // ------------------------------------------------------------------ el lector (dónde corre)
+
+    /** Lo que la app le pide al navegador oculto que lee los sitios. */
+    interface Lector {
+        void cargar(String url);
+        /** El resultado llega siempre (null si el lector no respondió a tiempo). */
+        void evaluar(String js, android.webkit.ValueCallback<String> cb);
+        void liberar();
+        void destruir();
+    }
+
+    /** Dos procesos con WebView recién desde Android 9; el diagnóstico (ver el sitio) necesita el local. */
+    boolean usarProcesoAparte() {
+        Intent i = getIntent();
+        boolean diagnostico = i != null && i.getBooleanExtra("diagnosticoSitio", false);
+        return Build.VERSION.SDK_INT >= 28 && !diagnostico;
+    }
+
+    /** Dominios base de todos los sitios configurados: el lector solo navega entre ellos. */
+    String[] dominiosPermitidos() {
+        java.util.LinkedHashSet<String> r = new java.util.LinkedHashSet<>();
+        for (String[][] grupo : new String[][][]{sitios, sitiosVip, sitiosArg}) {
+            for (String[] s : grupo) {
+                if (s[0].endsWith("Datos")) continue;    // de ahí solo se leen datos, nunca se abre nada
+                String h = Uri.parse(s[1]).getHost();
+                if (h != null) r.add(dominioBase(h.toLowerCase(Locale.ROOT)));
+            }
+        }
+        return r.toArray(new String[0]);
+    }
+
+    /** En la misma app (comparte el motor de páginas con la interfaz). */
+    class LectorLocal implements Lector, LectorWeb.Aviso {
+        final LectorWeb lw = new LectorWeb(MainActivity.this, this);
+
+        LectorLocal() {
+            raiz.addView(lw.web, 0, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+
+        public void cargar(String url) { lw.cargar(url, dominiosPermitidos()); }
+        public void evaluar(String js, android.webkit.ValueCallback<String> cb) { lw.evaluar(js, cb); }
+        public void liberar() { lw.liberar(); }
+        public void destruir() { raiz.removeView(lw.web); lw.destruir(); }
+        public void redirigio(String host) { hostCandidato = host; }
+        public void caido() { motorCaido(null, null); }
+    }
+
+    /**
+     * En el proceso aparte (LectorService), por mensajes. Se conecta mientras la app está a la vista
+     * (onStart/onStop): mirando un partido, ese proceso queda libre y Android puede recuperar su memoria.
+     */
+    class LectorRemoto implements Lector, android.content.ServiceConnection {
+        /** Las respuestas tienen su propio Handler: handler.removeCallbacksAndMessages(null) no las borra. */
+        final Handler canal = new Handler(Looper.getMainLooper(), this::recibir);
+        final android.os.Messenger respuestas = new android.os.Messenger(canal);
+        android.os.Messenger servicio;
+        boolean conectado;
+        final java.util.ArrayDeque<android.os.Message> pendientes = new java.util.ArrayDeque<>();
+        final android.util.SparseArray<android.webkit.ValueCallback<String>> esperando = new android.util.SparseArray<>();
+        int proximo;
+        static final long VENCE_MS = 8000;      // si el lector no contesta (se cayó, se trabó), se sigue igual
+
+        void conectar() {
+            if (conectado) return;
+            conectado = bindService(new Intent(MainActivity.this, LectorService.class), this, BIND_AUTO_CREATE);
+        }
+
+        void desconectar() {
+            if (!conectado) return;
+            conectado = false;
+            if (servicio != null) {                  // que el proceso del lector se cierre y devuelva su memoria
+                try { servicio.send(android.os.Message.obtain(null, LectorService.SALIR)); } catch (Exception ignored) { }
+            }
+            try { unbindService(this); } catch (Exception ignored) { }
+            servicio = null;
+            pendientes.clear();
+            fallarTodo();
+        }
+
+        private void enviar(int que, int arg1, Bundle datos) {
+            android.os.Message m = android.os.Message.obtain(null, que, arg1, 0);
+            m.setData(datos);
+            m.replyTo = respuestas;
+            if (servicio == null) { pendientes.add(m); conectar(); return; }
+            try {
+                servicio.send(m);
+            } catch (android.os.RemoteException e) {
+                servicio = null;
+                pendientes.add(m);
+            }
+        }
+
+        /** Lo que se está leyendo: si el proceso del lector se cae a mitad, el nuevo lo vuelve a cargar. */
+        Bundle cargaActual;
+        boolean recargarAlConectar;
+
+        public void cargar(String url) {
+            Bundle b = new Bundle();
+            b.putString("url", url);
+            b.putStringArray("dominios", dominiosPermitidos());
+            cargaActual = b;
+            enviar(LectorService.CARGAR, 0, b);
+        }
+
+        public void evaluar(String js, android.webkit.ValueCallback<String> cb) {
+            final int id = ++proximo;
+            esperando.put(id, cb);
+            canal.postDelayed(() -> responder(id, null), VENCE_MS);
+            Bundle b = new Bundle();
+            b.putString("js", js);
+            enviar(LectorService.EVALUAR, id, b);
+        }
+
+        public void liberar() { cargaActual = null; enviar(LectorService.LIBERAR, 0, new Bundle()); }
+
+        public void destruir() { desconectar(); canal.removeCallbacksAndMessages(null); }
+
+        private void responder(int id, String r) {
+            android.webkit.ValueCallback<String> cb = esperando.get(id);
+            if (cb == null) return;              // ya respondió (o ya venció)
+            esperando.remove(id);
+            cb.onReceiveValue(r);
+        }
+
+        private void fallarTodo() {
+            for (int i = esperando.size() - 1; i >= 0; i--) {
+                int id = esperando.keyAt(i);
+                canal.post(() -> responder(id, null));
+            }
+        }
+
+        private boolean recibir(android.os.Message m) {
+            Bundle d = m.getData();
+            if (m.what == LectorService.RESULTADO) responder(m.arg1, d.getString("r"));
+            else if (m.what == LectorService.REDIRIGIO) hostCandidato = d.getString("host");
+            return true;
+        }
+
+        @Override
+        public void onServiceConnected(android.content.ComponentName n, android.os.IBinder b) {
+            servicio = new android.os.Messenger(b);
+            if (recargarAlConectar && cargaActual != null) {   // lector nuevo tras una caída: sigue la lectura
+                android.os.Message m = android.os.Message.obtain(null, LectorService.CARGAR);
+                m.setData(cargaActual);
+                m.replyTo = respuestas;
+                pendientes.addFirst(m);
+            }
+            recargarAlConectar = false;
+            while (!pendientes.isEmpty() && servicio != null) {
+                android.os.Message m = pendientes.pollFirst();
+                try { servicio.send(m); } catch (android.os.RemoteException e) { servicio = null; }
+            }
+        }
+
+        @Override
+        public void onServiceDisconnected(android.content.ComponentName n) {
+            // El proceso del lector se cerró (memoria): Android lo vuelve a levantar solo (BIND_AUTO_CREATE).
+            Log.w("PartidosTV", "el proceso del lector se cerró; se reconecta");
+            servicio = null;
+            recargarAlConectar = true;
+            fallarTodo();
         }
     }
 
@@ -1506,6 +1678,19 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        if (lector instanceof LectorRemoto) ((LectorRemoto) lector).conectar();
+    }
+
+    @Override
+    protected void onStop() {
+        // Mirando un partido no se lee nada (onPause ya cortó todo): el proceso del lector se suelta.
+        if (lector instanceof LectorRemoto) ((LectorRemoto) lector).desconectar();
+        super.onStop();
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
         Log.i("PartidosTV", "pausa (uiLista=" + uiLista + ")");
@@ -1532,7 +1717,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
-        lector.destroy();
+        lector.destruir();
         ui.destroy();
         super.onDestroy();
     }
