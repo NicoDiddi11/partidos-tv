@@ -269,8 +269,59 @@
   // ---------------------------------------------------------------- memoria de equipos
   // De lo que se vio en MadPlay77 (liga, bandera, escudo de cada equipo). Sirve cuando MadPlay77 saca un
   // partido de su lista y queda solo en VIPBox, que muchas veces no dice ni el país (Oliveirense: "básquet").
-  var MEMORIA = leerLS("memoriaEquipos", {});
-  function claveEquipo(n) { return palabras(n).join(" "); }
+  /**
+   * Palabras que identifican a un equipo EN LA MEMORIA. Más estrictas que palabras() (que sirve para unir
+   * fuentes con la hora como ayuda): acá no se descartan «United», «City», «Real»… Con palabras(),
+   * «Manchester United» y «Manchester City» quedaban los dos como "manchester" y United salía con el
+   * escudo del City. Solo se sacan siglas y palabras que no distinguen («FC», «Club», «de»).
+   */
+  var GENERICO_MEMORIA = /^(fc|cf|ac|sc|cd|ud|sd|ca|cs|fk|sk|ss|as|afc|ssc|bk|bc|if|club|de|del|la|el|los|las|the|and|y)$/;
+  var SINONIMOS_MEMORIA = { utd: "united", jrs: "juniors" };
+  var CACHE_PALABRAS_MEMORIA = {}, enCachePM = 0;
+  function palabrasMemoria(nombre) {
+    var k = nombre || "";
+    var r = CACHE_PALABRAS_MEMORIA[k];
+    if (r) return r;
+    if (++enCachePM > 5000) { CACHE_PALABRAS_MEMORIA = {}; enCachePM = 1; }
+    var vistas = {};
+    r = CACHE_PALABRAS_MEMORIA[k] = k.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "")
+      .replace(/\b([a-z])\.\s*(?=[a-z]\b\.?)/g, "$1")   // iniciales: "A. S. Roma" -> "as roma"
+      .replace(/[^a-z0-9]+/g, " ").split(" ")
+      .map(function (w) { return SINONIMOS_MEMORIA[w] || w; })
+      .filter(function (w) {                       // sin repetidas: "Manchester United manchester united"
+        if (!w || GENERICO_MEMORIA.test(w) || vistas[w]) return false;
+        vistas[w] = true; return true;
+      });
+    return r;
+  }
+  function claveEquipo(n) { return palabrasMemoria(n).join(" "); }
+
+  /** Mismo equipo en la memoria: todas las palabras del nombre más corto están en el otro (o empiezan igual). */
+  function compatiblesEnMemoria(a, b) {
+    var corto = a.length <= b.length ? a : b, largo = corto === a ? b : a;
+    // Una palabra suelta no alcanza para un nombre de tres («Universitario» no es «Southern Virginia University»).
+    if (!corto.length || corto.length * 2 < largo.length) return false;
+    // Con una sola palabra tiene que ser la misma entera: «Universitario» no es «Boston University».
+    var porInicio = corto.length > 1;
+    return corto.every(function (w) {
+      return largo.some(function (x) {
+        return x === w || (porInicio && w.length >= 5 && x.length >= 5 && x.slice(0, 5) === w.slice(0, 5));
+      });
+    });
+  }
+
+  // Memoria guardada con las claves viejas: se reacomoda por el nombre de cada equipo (la entrada que
+  // estaba bajo "manchester" dice adentro si era el City o el United).
+  var MEMORIA = (function () {
+    var vieja = leerLS("memoriaEquipos", {}), nueva = {};
+    Object.keys(vieja).forEach(function (k) {
+      var e = vieja[k];
+      if (!e || !e.nombre) return;
+      var kk = claveEquipo(e.nombre);
+      if (kk && (!nueva[kk] || (e.t || 0) > (nueva[kk].t || 0))) nueva[kk] = e;
+    });
+    return nueva;
+  })();
 
   function recordarEquipos(lista) {
     var ahora = Date.now(), cambio = false;
@@ -306,7 +357,7 @@
     var porPalabra = {}, porInicio = {}, orden = {};
     Object.keys(MEMORIA).forEach(function (c, i) {
       orden[c] = i;
-      palabras(MEMORIA[c].nombre).forEach(function (w) {
+      palabrasMemoria(MEMORIA[c].nombre).forEach(function (w) {
         (porPalabra[w] = porPalabra[w] || []).push(c);
         if (w.length >= 5) (porInicio[w.slice(0, 5)] = porInicio[w.slice(0, 5)] || []).push(c);
       });
@@ -318,20 +369,26 @@
   function buscarEquipo(nombre, deporte) {
     var k = claveEquipo(nombre), m = MEMORIA[k];
     if (m && m.deporte === deporte) return m;
-    // Mismo resultado que recorrer toda la memoria en orden: de los candidatos, el primero que coincide.
-    var ix = indiceMemoria(), candidatos = {};
-    palabras(nombre).forEach(function (w) {
+    var ix = indiceMemoria(), candidatos = {}, q = palabrasMemoria(nombre);
+    q.forEach(function (w) {
       (ix.porPalabra[w] || []).forEach(function (c) { candidatos[c] = true; });
       if (w.length >= 5) (ix.porInicio[w.slice(0, 5)] || []).forEach(function (c) { candidatos[c] = true; });
     });
-    var mejor = null, mejorOrden = Infinity;
+    // Si el nombre sirve para dos equipos distintos («Madrid»: Real o Atlético) no se elige ninguno:
+    // mejor sin escudo que con el de otro.
+    // Si alguno tiene exactamente las mismas palabras («Boca Juniors» y no «Boca Juniors Reserves»), es ese.
+    var mejor = null, mejorOrden = Infinity, exacto = null, exactoOrden = Infinity, equipos = {}, distintos = 0;
     for (var c in candidatos) {
       var e = MEMORIA[c];
-      if (e && ix.orden[c] < mejorOrden && e.deporte === deporte && mismoEquipo(e.nombre, nombre)) {
-        mejor = e; mejorOrden = ix.orden[c];
-      }
+      if (!e || e.deporte !== deporte) continue;
+      var pe = palabrasMemoria(e.nombre);
+      if (!compatiblesEnMemoria(q, pe)) continue;
+      var quien = claveEquipo(e.nombre);      // el mismo equipo en dos ligas (liga y copa) no cuenta doble
+      if (!equipos[quien]) { equipos[quien] = true; distintos++; }
+      if (ix.orden[c] < mejorOrden) { mejor = e; mejorOrden = ix.orden[c]; }
+      if (pe.length === q.length && compatiblesEnMemoria(pe, q) && ix.orden[c] < exactoOrden) { exacto = e; exactoOrden = ix.orden[c]; }
     }
-    return mejor;
+    return exacto || (distintos === 1 ? mejor : null);
   }
 
   // Resultado de la búsqueda por evento (la lista se rearma con cada filtro: no repetir el trabajo).

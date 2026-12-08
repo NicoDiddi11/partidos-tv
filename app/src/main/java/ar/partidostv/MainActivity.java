@@ -69,7 +69,7 @@ public class MainActivity extends Activity {
      */
     static final String[][] ARG_FABRICA = {
             {"TVLibre", "https://tvlibre.st/agenda/"},
-            {"DeportesTVHD", "https://deportestvhd.me/"},
+            {"DeportesTVHD", "https://deportestvhd.si/"},
             {"AngulismoTV", "https://angulismotv.pages.dev/transmision/"},
             {"AngulismoTV2", "https://99fcafcf.angulismotv.pages.dev/transmision"},
             {"EsporteVIP", "https://esportevip.elementfx.com/"},
