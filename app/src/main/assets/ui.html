@@ -102,6 +102,23 @@
   // ---------------------------------------------------------------- estado guardado
   function leerLS(k, def) { try { var v = localStorage.getItem(k); return v ? JSON.parse(v) : def; } catch (e) { return def; } }
   function guardarLS(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  /**
+   * Guardar las listas y la memoria de equipos (~200 KB) es lento en la tele y caía en el mismo cuadro en
+   * que llega la lista: se deja para un momento libre, después de dibujar. Si se pide dos veces la misma
+   * clave antes de guardar, se guarda solo la última.
+   */
+  var porGuardar = {}, guardadoAgendado = false;
+  function guardarLuego(k, v) {
+    porGuardar[k] = v;
+    if (guardadoAgendado) return;
+    guardadoAgendado = true;
+    var hacer = function () {
+      guardadoAgendado = false;
+      var pend = porGuardar; porGuardar = {};
+      Object.keys(pend).forEach(function (c) { guardarLS(c, pend[c]); });
+    };
+    if (window.requestIdleCallback) requestIdleCallback(hacer, { timeout: 3000 }); else setTimeout(hacer, 300);
+  }
 
   var favs = leerLS("favs", {});          // { claveLiga: true }
   // Dos grupos: «internacional» (MadPlay77 + VIPBox/VIPRow) y «argentina» (TVLibre, DeportesTVHD…).
@@ -343,7 +360,7 @@
     Object.keys(MEMORIA).forEach(function (k) {                // se olvida lo de hace más de 3 días
       if (ahora - (MEMORIA[k].t || 0) > 3 * 24 * 3600 * 1000) { delete MEMORIA[k]; cambio = true; }
     });
-    if (cambio) { guardarLS("memoriaEquipos", MEMORIA); CACHE_MEMORIA = {}; INDICE_MEMORIA = null; }
+    if (cambio) { guardarLuego("memoriaEquipos", MEMORIA); CACHE_MEMORIA = {}; INDICE_MEMORIA = null; }
   }
 
   /**
@@ -1350,7 +1367,7 @@
       if (!guardada) {
         mostrandoGuardada = false;
         // Se guarda para mostrarla al instante la próxima vez que se abra la app.
-        try { localStorage.setItem("ultima", JSON.stringify({ t: Date.now(), o: o })); } catch (e) {}
+        guardarLuego("ultima", { t: Date.now(), o: o });
       }
       var vistos = {};
       principales = (o.items || []).map(interpretar).filter(function (x) {
@@ -1384,7 +1401,7 @@
       try { o = typeof json === "string" ? JSON.parse(json) : json; } catch (e) { return; }
       ultimoVip = o;
       if (!guardada) {
-        try { localStorage.setItem("ultimaVip", JSON.stringify({ t: Date.now(), o: o })); } catch (e) {}
+        guardarLuego("ultimaVip", { t: Date.now(), o: o });
       }
       var vistos = {};
       vips = (o.items || []).map(interpretarVip).filter(function (x) {
@@ -1405,7 +1422,7 @@
       if (!o || !o.items) return;
       if (!guardada) {
         mostrandoGuardadaArg = false;
-        try { localStorage.setItem("ultimaArg", JSON.stringify({ t: Date.now(), o: o })); } catch (e) {}
+        guardarLuego("ultimaArg", { t: Date.now(), o: o });
       }
       ordenFuentesArg = o.orden || [];
       argentinos = o.items.map(function (it) {

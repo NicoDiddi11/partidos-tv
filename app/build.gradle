@@ -16,8 +16,8 @@ android {
         applicationId 'ar.partidostv'
         minSdk 21
         targetSdk 35
-        versionCode 26
-        versionName '26.0'
+        versionCode 27
+        versionName '27.0'
     }
 
     signingConfigs {
